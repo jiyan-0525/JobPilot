@@ -1,7 +1,7 @@
-"""Local user accounts: registration and login backed by SQLite.
+"""Local user accounts: registration and login backed by SQLAlchemy (SQLite).
 
 Passwords are hashed with PBKDF2-HMAC-SHA256 and a per-user random salt; only
-the hash is stored. Standard library only.
+the hash is stored.
 """
 from __future__ import annotations
 
@@ -10,29 +10,61 @@ import hmac
 import os
 import re
 import secrets
-import sqlite3
 from datetime import datetime, timezone
+
+from sqlalchemy import String, create_engine, inspect, select
+from sqlalchemy.engine import Engine
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
 DATA_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data")
 DB_PATH = os.path.join(DATA_DIR, "users.db")
 PBKDF2_ITERATIONS = 310_000
 MIN_PASSWORD_LENGTH = 8
-USERNAME_RE = re.compile(r"^[A-Za-z0-9_.-]{3,32}$")
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 
-def _connect(db_path: str) -> sqlite3.Connection:
-    os.makedirs(os.path.dirname(db_path), exist_ok=True)
-    conn = sqlite3.connect(db_path)
-    conn.row_factory = sqlite3.Row
-    conn.execute(
-        """CREATE TABLE IF NOT EXISTS users (
-               id INTEGER PRIMARY KEY AUTOINCREMENT,
-               username TEXT NOT NULL UNIQUE COLLATE NOCASE,
-               password_hash TEXT NOT NULL,
-               created_at TEXT NOT NULL
-           )"""
-    )
-    return conn
+class Base(DeclarativeBase):
+    pass
+
+
+class User(Base):
+    __tablename__ = "users"
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    email: Mapped[str] = mapped_column(String(255, collation="NOCASE"), unique=True)
+    password_hash: Mapped[str]
+    created_at: Mapped[str]
+
+
+_engines: dict[str, Engine] = {}
+
+
+def _engine(db_path: str) -> Engine:
+    if db_path not in _engines:
+        os.makedirs(os.path.dirname(os.path.abspath(db_path)), exist_ok=True)
+        engine = create_engine(f"sqlite:///{os.path.abspath(db_path)}")
+        _migrate_legacy_username(engine)
+        Base.metadata.create_all(engine)
+        _engines[db_path] = engine
+    return _engines[db_path]
+
+
+def _migrate_legacy_username(engine: Engine) -> None:
+    """Accounts created before the email switch keep their login name as their email."""
+    inspector = inspect(engine)
+    if not inspector.has_table("users"):
+        return
+    if "username" not in {c["name"] for c in inspector.get_columns("users")}:
+        return
+    with engine.begin() as conn:
+        conn.exec_driver_sql("ALTER TABLE users RENAME TO users_legacy")
+        Base.metadata.create_all(conn)
+        conn.exec_driver_sql(
+            "INSERT INTO users (id, email, password_hash, created_at) "
+            "SELECT id, username, password_hash, created_at FROM users_legacy"
+        )
+        conn.exec_driver_sql("DROP TABLE users_legacy")
 
 
 def hash_password(password: str, salt: bytes | None = None) -> str:
@@ -52,43 +84,37 @@ def verify_password(password: str, stored: str) -> bool:
     return hmac.compare_digest(digest.hex(), digest_hex)
 
 
-def register(username: str, password: str, confirm: str, db_path: str = DB_PATH) -> tuple[bool, str]:
-    """Create an account. Returns (ok, message)."""
-    username = (username or "").strip()
-    if not USERNAME_RE.match(username):
-        return False, "Username must be 3–32 characters: letters, digits, '.', '_' or '-'."
+def register(email: str, password: str, confirm: str, db_path: str = DB_PATH) -> tuple[bool, str]:
+    """Create an account keyed by email. Returns (ok, message)."""
+    email = (email or "").strip()
+    if not EMAIL_RE.match(email):
+        return False, "Please enter a valid email address."
     if len(password or "") < MIN_PASSWORD_LENGTH:
         return False, f"Password must be at least {MIN_PASSWORD_LENGTH} characters."
     if password != confirm:
         return False, "Passwords do not match."
 
-    conn = _connect(db_path)
-    try:
-        with conn:
-            conn.execute(
-                "INSERT INTO users (username, password_hash, created_at) VALUES (?, ?, ?)",
-                (username, hash_password(password),
-                 datetime.now(timezone.utc).isoformat(timespec="seconds")),
-            )
-    except sqlite3.IntegrityError:
-        return False, "That username is already taken."
-    finally:
-        conn.close()
+    with Session(_engine(db_path)) as session:
+        session.add(User(
+            email=email,
+            password_hash=hash_password(password),
+            created_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        ))
+        try:
+            session.commit()
+        except IntegrityError:
+            session.rollback()
+            return False, "An account with this email already exists."
     return True, "Account created. You can log in now."
 
 
-def authenticate(username: str, password: str, db_path: str = DB_PATH) -> dict | None:
+def authenticate(email: str, password: str, db_path: str = DB_PATH) -> dict | None:
     """Return the user's public record if the credentials are valid, else None."""
-    username = (username or "").strip()
-    if not username or not password:
+    email = (email or "").strip()
+    if not email or not password:
         return None
-    conn = _connect(db_path)
-    try:
-        row = conn.execute(
-            "SELECT id, username, password_hash FROM users WHERE username = ?", (username,)
-        ).fetchone()
-    finally:
-        conn.close()
-    if row is None or not verify_password(password, row["password_hash"]):
-        return None
-    return {"id": row["id"], "username": row["username"]}
+    with Session(_engine(db_path)) as session:
+        user = session.scalar(select(User).where(User.email == email))
+        if user is None or not verify_password(password, user.password_hash):
+            return None
+        return {"id": user.id, "email": user.email}

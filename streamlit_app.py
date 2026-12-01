@@ -369,23 +369,23 @@ def render_auth():
     login_tab, register_tab = st.tabs(["🔑 Log in", "🆕 Register"])
     with login_tab:
         with st.form("login_form"):
-            username = st.text_input("Username")
+            email = st.text_input("Email")
             password = st.text_input("Password", type="password")
             if st.form_submit_button("Log in", type="primary"):
-                user = authenticate(username, password)
+                user = authenticate(email, password)
                 if user:
                     st.session_state.user = user
                     st.rerun()
                 else:
-                    st.error("Invalid username or password.")
+                    st.error("Invalid email or password.")
     with register_tab:
         with st.form("register_form"):
-            new_username = st.text_input("Choose a username", key="reg_username")
+            new_email = st.text_input("Email", key="reg_email")
             new_password = st.text_input("Password", type="password", key="reg_password",
                                          help=f"At least {MIN_PASSWORD_LENGTH} characters.")
             confirm = st.text_input("Confirm password", type="password", key="reg_confirm")
             if st.form_submit_button("Create account", type="primary"):
-                ok, message = register(new_username, new_password, confirm)
+                ok, message = register(new_email, new_password, confirm)
                 if ok:
                     st.success(message)
                 else:
@@ -397,7 +397,7 @@ if st.session_state.user is None:
     st.stop()
 
 user_col, logout_col = st.columns([5, 1])
-user_col.caption(f"Signed in as **{st.session_state.user['username']}**")
+user_col.caption(f"Signed in as **{st.session_state.user['email']}**")
 if logout_col.button("Log out", use_container_width=True):
     st.session_state.clear()
     st.rerun()

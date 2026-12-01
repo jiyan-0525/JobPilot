@@ -15,3 +15,6 @@ requests==2.33.1
 
 # Environment variables
 python-dotenv==1.2.2
+
+# Local database (user accounts)
+sqlalchemy==2.1.9
