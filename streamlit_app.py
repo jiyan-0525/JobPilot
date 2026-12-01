@@ -14,6 +14,7 @@ import streamlit as st
 from dotenv import load_dotenv
 
 sys.path.append(".")
+from resume_jobs.auth import MIN_PASSWORD_LENGTH, authenticate, register  # noqa: E402
 from resume_jobs.cover_letter import (  # noqa: E402
     write_cover_letter,
     write_cover_letter_from_jd,
@@ -359,6 +360,47 @@ st.markdown(
     """,
     unsafe_allow_html=True,
 )
+
+st.session_state.setdefault("user", None)
+
+
+def render_auth():
+    """Login / registration screen shown until a user signs in."""
+    login_tab, register_tab = st.tabs(["🔑 Log in", "🆕 Register"])
+    with login_tab:
+        with st.form("login_form"):
+            username = st.text_input("Username")
+            password = st.text_input("Password", type="password")
+            if st.form_submit_button("Log in", type="primary"):
+                user = authenticate(username, password)
+                if user:
+                    st.session_state.user = user
+                    st.rerun()
+                else:
+                    st.error("Invalid username or password.")
+    with register_tab:
+        with st.form("register_form"):
+            new_username = st.text_input("Choose a username", key="reg_username")
+            new_password = st.text_input("Password", type="password", key="reg_password",
+                                         help=f"At least {MIN_PASSWORD_LENGTH} characters.")
+            confirm = st.text_input("Confirm password", type="password", key="reg_confirm")
+            if st.form_submit_button("Create account", type="primary"):
+                ok, message = register(new_username, new_password, confirm)
+                if ok:
+                    st.success(message)
+                else:
+                    st.error(message)
+
+
+if st.session_state.user is None:
+    render_auth()
+    st.stop()
+
+user_col, logout_col = st.columns([5, 1])
+user_col.caption(f"Signed in as **{st.session_state.user['username']}**")
+if logout_col.button("Log out", use_container_width=True):
+    st.session_state.clear()
+    st.rerun()
 
 tabs = st.tabs(["📄 1 · Resume", "🔎 2 · Jobs", "🎯 3 · Match",
                 "🗣️ 4 · Interview", "✉️ 5 · Cover letter"])
